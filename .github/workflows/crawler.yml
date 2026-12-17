@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '30 1 * * *'
   workflow_dispatch:
+    inputs:
+      republish:
+        type: boolean
+        default: false
+        description: 仅重建已核校的历史网页
 permissions: {}
 concurrency:
   group: radar-production
@@ -35,20 +40,27 @@ jobs:
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r brief/requirements.txt
           python -m pip check
+          python -m unittest brief.test_brief
       - name: 采集新闻
+        if: ${{ !inputs.republish }}
         run: python -m brief.collect
       - name: 复用已校验的模型权重
+        if: ${{ !inputs.republish }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: output/weights
           key: qwen-7b-bb5d59e06d-v1
       - name: 开源模型翻译、语义去重与新闻解读
+        if: ${{ !inputs.republish }}
         run: bash brief/infer.sh
       - name: 生成并校验页面
         run: |
           python -m brief.render
-          python -m brief.verify
+          if [ "${{ inputs.republish }}" != "true" ]; then python -m brief.verify; fi
+          test -s output/site/index.html
+          test -s output/site/archive.html
       - name: 保存分类简报和原始快照
+        if: ${{ !inputs.republish }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

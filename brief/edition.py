@@ -46,6 +46,28 @@ class Model:
             self.errors+=1
             return ''
 
+def translate(model,title,source,category):
+    """Keep quantities in the original units. Reject missing numbers and known mistranslations."""
+    glossary={
+        'Sanae Takaichi':'高市早苗','Kim Jong-il':'金正日','Kim Jong-un':'金正恩',
+        'UniUni':'UniUni','Xi Jinping':'习近平','Indian Rupees':'印度卢比',
+    }
+    terms=[f'{k}={v}' for k,v in glossary.items() if k in title]
+    if source=='海外物流' and re.search(r'\bpickups?\b',title,re.I):
+        terms.append('pickups=揽件')
+    required=[t.split('=')[1] for t in terms]
+    amounts=re.findall(r'\d+(?:[.,]\d+)*',title)
+    rules=('翻译成简体中文新闻标题，只输出译文。人名不确定保留原文。严格保留每个数字，不换算金额，'
+           '货币金额用原始写法，例如 $3B、$1.5 million 原样抄写。遵守术语表。')
+    for extra in ('','重新检查人名、金额和数字后再输出。'):
+        ans=model.ask(rules+extra+'类别为'+category+'。术语表：'+'，'.join(terms),title,104).strip('“”"')
+        if (chinese(ans) and AITranslator._plausible(title,ans)
+                and all(x in ans for x in required)
+                and sorted(amounts)==sorted(re.findall(r'\d+(?:[.,]\d+)*',ans))
+                and all(x.lower() in ans.lower() for x in re.findall(r'\$\d+(?:[.,]\d+)*(?:[BMTK]\b| (?:billion|million|trillion))?',title,re.I))):
+            return ans
+    return ''
+
 def score(a,b):
     x,y=_bigrams(_normalize_title(a)),_bigrams(_normalize_title(b))
     return 2*len(x&y)/max(1,len(x)+len(y))
@@ -107,16 +129,16 @@ def run(data,folder,model,morning):
             title=headline(r)
             if not chinese(title) and re.search('[A-Za-z]',title):
                 attempts+=1
-                ans=model.ask('你是专业新闻翻译。将下面的英文新闻标题忠实翻译成简体中文，保留数值和专有名词，只输出译文。',title,100)
-                if chinese(ans) and AITranslator._plausible(title,ans) and not re.search(r'\barchive\b',title,re.I):
+                ans=translate(model,title,r['source'],cat)
+                if ans:
                     r['zh']=ans.strip('“”"')
                     translations+=1
         impact=''
         if selected:
             lead=selected[0]
             text=lead.get('zh') or headline(lead)
-            ans=model.ask('以中文财经编辑的身份解释这条新闻对一个具体行业或人群的实际影响，明确说明原因。例如“海运价格上升可能推高跨境卖家的补货成本，低毛利商品受到的影响更大。”只写一句30至60字的简体中文。不复述标题，不添加新事实、时间或数字，不给投资建议。',text,96)
-            if chinese(ans) and len(ans)>18 and not re.search(r'建议买|建议卖|应当买|建议投资|保证收益|必然|一定会',ans) and len(ans)<=115:
+            ans=model.ask('以中文财经编辑的身份解释这条新闻对一个具体行业或人群的实际影响，明确说明原因。例如“海运价格上升可能推高跨境卖家的补货成本，低毛利商品受到的影响更大。”只写一句30至60字的简体中文，需要条件时用“如果…可能…”。避免推测上市公司盈利或股票表现。不复述标题，不添加新事实、时间或数字，不给投资建议。',text,96)
+            if chinese(ans) and len(ans)>18 and not re.search(r'建议买|建议卖|应当买|建议投资|保证收益|必然|一定会|推高股价|股票表现|荐股',ans) and len(ans)<=115:
                 impact=ans
         groups.append(dict(cat=cat,items=selected,impact=impact,total=len(candidates)))
         print(cat,len(selected),'impact',bool(impact),'translations',translations,flush=True)

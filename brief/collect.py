@@ -102,7 +102,8 @@ def unique(rows):
     titles={}
     out=[]
     for row in rows:
-        key=_normalize_title(row['title'].split(' - ')[0])
+        base=row['title'].rsplit(' - ',1)[0] if 'news.google.com/' in row['url'] else row['title']
+        key=_normalize_title(re.sub(r'^\d{2}:\d{2}:\d{2}\s*【', '',base))
         url=row['url'].split('#')[0]
         if not key or url in urls:
             continue

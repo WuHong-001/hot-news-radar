@@ -39,10 +39,11 @@ def page(d):
     h=d['health']
     online=sum(bool(x[0]) for x in h.values())
     status=''.join(f'<li>{e(n)}　{v[0] or e(v[1])}</li>' for n,v in h.items())
-    label='今日早报' if d['edition']=='早报' else '昨晚回顾'
     day=d['key'][:10]
     label=day[5:].replace('-','月')+'日 · '+('早报' if d['edition']=='早报' else '晚报回顾')
     alert='' if info['analyzed']==sum(bool(g['items']) for g in groups) and info['translated']==info['foreign'] else '<p>部分解读或翻译暂不可用，已保留原文。</p>'
+    if d.get('reviewed'):
+        alert+='<p>本期机器译文与解读已复核编辑，新闻事实以原文为准。</p>'
     body=f"""<div class="date">{d.get('period',day)}　·　北京时间</div><h1>{label}</h1>
     <p>{online} / {len(h)} 个来源有更新　·　采集 {info['input']:,} 条　·　去重后 {info['unique']:,} 条　·　精选 {sum(len(g['items']) for g in groups)} 条</p>{alert}
     <div class="pair">{d.get('siblings','')}</div><nav>{nav}</nav><div class="grid">{''.join(card(g,i) for i,g in enumerate(groups))}</div>
