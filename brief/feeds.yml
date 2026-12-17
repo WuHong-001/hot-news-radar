@@ -1,0 +1,35 @@
+# 类别、来源、RSS 地址。与 config/config.yaml 中的平台和 RSS 合并。
+国内新闻:
+  中国新闻网: https://www.chinanews.com.cn/rss/scroll-news.xml
+  澎湃精选: https://plink.anyfeeder.com/thepaper
+  南华早报中国: https://www.scmp.com/rss/4/feed
+国际新闻:
+  NPR 国际: https://feeds.npr.org/1004/rss.xml
+  德国之声中文: https://rss.dw.com/rdf/rss-chi-all
+财经市场:
+  财经要闻: https://news.google.com/rss/search?q=央行+市场+when:1d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans
+  市场观察: https://feeds.content.dowjones.io/public/rss/mw_topstories
+  经济学人: https://www.economist.com/finance-and-economics/rss.xml
+黄金贵金属:
+  GoldSeek: https://goldseek.com/rss.xml
+  黄金资讯: https://news.google.com/rss/search?q=黄金+金价+when:1d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans
+  黄金市场: https://news.google.com/rss/search?q=gold+prices+when:1d&hl=en-US&gl=US&ceid=US:en
+加密货币:
+  加密市场: https://news.google.com/rss/search?q=比特币+以太坊+when:1d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans
+  CoinDesk: https://www.coindesk.com/arc/outboundfeeds/rss/
+  Cointelegraph: https://cointelegraph.com/rss
+  Decrypt: https://decrypt.co/feed
+人工智能:
+  OpenAI: https://openai.com/news/rss.xml
+  TechCrunch AI: https://techcrunch.com/category/artificial-intelligence/feed/
+  Google AI: https://blog.google/technology/ai/rss/
+  人工智能动态: https://news.google.com/rss/search?q=大模型+人工智能+when:1d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans
+跨境电商:
+  Practical Ecommerce: https://www.practicalecommerce.com/feed
+  跨境电商资讯: https://news.google.com/rss/search?q=跨境电商+亚马逊+when:2d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans
+  零售观察: https://www.retaildive.com/feeds/news/
+  海外物流: https://www.supplychaindive.com/feeds/news/
+商业趋势:
+  企业观察: https://news.google.com/rss/search?q=消费+零售+企业+when:1d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans
+  BBC 商业: https://feeds.bbci.co.uk/news/business/rss.xml
+  TechCrunch: https://techcrunch.com/feed/

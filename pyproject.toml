@@ -1,0 +1,79 @@
+[project]
+name = "trendradar"
+version = "6.10.0"
+description = "TrendRadar - 热点新闻聚合与分析工具"
+requires-python = ">=3.12"
+dependencies = [
+    "requests==2.34.2",
+    "pytz==2026.6",
+    "PyYAML==6.0.3",
+    # MCP：fastmcp 3.x + mcp 1.30（修复 CVE-2025-66416 DNS rebinding、CVE-2026-52869、CVE-2026-59951 等）
+    "fastmcp==3.4.10",
+    "mcp==1.30.0",
+    "feedparser==6.0.14",
+    "boto3==1.44.18",
+    # 安全说明：litellm 1.82.7 / 1.82.8 是供应链投毒的恶意版本（MAL-2026-2144 / GHSA-5mg7-485q-xm76），
+    # 任何情况下都不要使用。1.104.3 为 OSV 无公告、带 GitHub release 的版本；升级时请人工核对 uv.lock 中的版本与 hash。
+    "litellm==1.112.1",
+    "json-repair==0.64.10",
+    "tenacity==9.2.1",
+]
+
+[project.scripts]
+trendradar = "trendradar.__main__:main"
+trendradar-mcp = "mcp_server.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-timeout>=2.3",
+    "ruff==0.17.6",
+]
+
+[tool.uv]
+# 间接依赖的安全下限（pip-audit 公告修复版本）
+constraint-dependencies = [
+    "joserfc>=1.7.6",
+    "fastmcp-slim>=3.4.10",
+    "starlette>=1.3.1",
+    "urllib3>=2.8.0",
+    "aiohttp>=3.14.3",
+    "cryptography>=48.0.1",
+    "anyio>=4.14.2",
+    "fsspec>=2026.6.0",
+    "idna>=3.15",
+    "multidict>=6.9.1",
+    "pygments>=2.20.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["trendradar", "mcp_server"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+# 存储层会打印连接日志，默认捕获不影响断言
+log_cli_level = "WARNING"
+addopts = "-q --strict-markers"
+timeout = 60
+markers = [
+    "slow: 耗时较长的测试（默认不跳过）",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+exclude = ["docs", "output", "scripts"]
+
+[tool.ruff.lint]
+# 宽松起步：pyflakes 全量（未用导入/未定义名/格式化占位错误等）+ 少量 pycodestyle。
+# 后续可渐进加入 "I"（isort）、"B"（bugbear）、"UP"（pyupgrade）。
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# 测试夹具允许未使用导入
+"tests/*" = ["F401"]

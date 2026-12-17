@@ -1,0 +1,303 @@
+name: Get Hot News
+
+on:
+  schedule:
+    # 每小时 :05 / :35 各一次。GitHub Actions 的 schedule 实际会稀疏、延迟触发
+    # （近期每天只跑 4~6 次、时刻不规则），因此推送窗口放宽为
+    # 早 06:00-10:00、晚 19:00-23:59（Asia/Shanghai，见 config/timeline.yaml 的 custom），
+    # 按真实触发记录回放命中率 28/28、23/28 天。不使用外部 cron。
+    # 窗口内只推一次靠调度器的 once 防重：其执行记录在 output/news/<date>.db，
+    # 由下面的 actions/cache 跨运行保留。
+    - cron: "5,35 * * * *"
+
+  workflow_dispatch:
+
+# 排队而不是取消：AI 变慢时单次运行可能超过 30 分钟，cancel-in-progress 会让它
+# 永远发布不了，还可能在同步中途被打断（审计 3.7）。GitHub 同组最多保留一个排队中的运行。
+concurrency:
+  group: crawler-${{ github.ref_name }}
+  cancel-in-progress: false
+
+# 默认不授予任何权限，按 job 显式声明
+permissions: {}
+
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: write   # 仅 Sync 步骤用于推送 reports 分支
+
+    # 作业级只放非敏感配置；secrets 只注入到真正需要它的步骤（审计 3.5）
+    env:
+      GITHUB_ACTIONS: true
+      AI_CACHE_DB: output/ai_cache.db
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          clean: true
+          # 不把 token 写进 .git/config：后续步骤会运行全部第三方依赖
+          persist-credentials: false
+
+      # ── 把历史报告拉到 docs/reports/ ───────────────────────────────────
+      # 报告在独立的 reports 分支（Pages 发布源）。gen_archive / retention 需要遍历全部
+      # 历史目录，所以先把它浅克隆下来。克隆保留在 /tmp/pages-content：
+      #   - 它的 HEAD 作为 Sync 步骤 --force-with-lease 的预期基线（REPORTS_BASE_OID）
+      #   - 它的对象库让 Sync 只上传变化的文件
+      - name: Restore historical reports from reports branch
+        # 公开仓库，只读克隆不需要凭据（去掉 add-mask 的 base64 令牌）
+        run: |
+          set -euo pipefail
+          git clone --quiet --depth 1 --branch reports \
+            "https://github.com/${GITHUB_REPOSITORY}.git" /tmp/pages-content
+          base_oid="$(git -C /tmp/pages-content rev-parse HEAD)"
+          echo "REPORTS_BASE_OID=$base_oid" >> "$GITHUB_ENV"
+          rm -rf docs/reports
+          mkdir -p docs
+          mv /tmp/pages-content/reports docs/reports
+          echo "历史报告就位：$(find docs/reports -mindepth 1 -maxdepth 1 | wc -l) 个条目，reports 基线 ${base_oid:0:12}"
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false  # 定时发布任务不用缓存，防缓存投毒
+
+      - name: Install dependencies
+        run: uv sync --frozen --no-dev
+
+      - name: Verify required files
+        run: |
+          if [ ! -f config/config.yaml ]; then
+            echo "::error::config/config.yaml 缺失"
+            exit 1
+          fi
+
+      # ── 跨运行状态（审计第 1 节 P0）──────────────────────────────────────
+      # 没有它，每次运行都从空 SQLite 开始：新增检测、当日汇总、排名时间线、
+      # once 防重推、AI 缓存全部失效。cache 条目不可变，所以每次用新 key 保存
+      # （run_id + attempt），恢复时按前缀取最近的一份。
+      - name: Restore cross-run state (SQLite)
+        id: state-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            output/news
+            output/rss
+            output/ai_cache.db
+          key: hnr-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            hnr-state-v1-
+
+      - name: Show restored state
+        env:
+          CACHE_KEY: ${{ steps.state-restore.outputs.cache-matched-key }}
+        run: |
+          echo "恢复的缓存：${CACHE_KEY:-（未命中，从空库开始）}"
+          python3 scripts/check_state.py restore
+
+      - name: Run crawler
+        id: crawl
+        env:
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DINGTALK_WEBHOOK_URL: ${{ secrets.DINGTALK_WEBHOOK_URL }}
+          WEWORK_WEBHOOK_URL: ${{ secrets.WEWORK_WEBHOOK_URL }}
+          WEWORK_MSG_TYPE: ${{ secrets.WEWORK_MSG_TYPE }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          EMAIL_SMTP_SERVER: ${{ secrets.EMAIL_SMTP_SERVER }}
+          EMAIL_SMTP_PORT: ${{ secrets.EMAIL_SMTP_PORT }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_SERVER_URL: ${{ secrets.NTFY_SERVER_URL }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          BARK_URL: ${{ secrets.BARK_URL }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          GENERIC_WEBHOOK_URL: ${{ secrets.GENERIC_WEBHOOK_URL }}
+          GENERIC_WEBHOOK_TEMPLATE: ${{ secrets.GENERIC_WEBHOOK_TEMPLATE }}
+          # AI（ai_analysis / ai_translation / ai_dedup / ai_daily / ai_filter）。
+          # 功能级 env 必须在这里显式映射，否则同名 secret 不会生效（2026-09-09 复盘）。
+          # 未配置的 secret 是空字符串，loader 会回退到 config.yaml。
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_MODEL: ${{ secrets.AI_MODEL }}
+          AI_API_BASE: ${{ secrets.AI_API_BASE }}
+          AI_ANALYSIS_MODEL: ${{ secrets.AI_ANALYSIS_MODEL }}
+          AI_TIMEOUT: ${{ secrets.AI_TIMEOUT }}
+          AI_ANALYSIS_ENABLED: ${{ secrets.AI_ANALYSIS_ENABLED }}
+          AI_TRANSLATION_ENABLED: ${{ secrets.AI_TRANSLATION_ENABLED }}
+          AI_TRANSLATION_LANGUAGE: ${{ secrets.AI_TRANSLATION_LANGUAGE }}
+          AI_DEDUP_ENABLED: ${{ secrets.AI_DEDUP_ENABLED }}
+          AI_DAILY_ENABLED: ${{ secrets.AI_DAILY_ENABLED }}
+          AI_FILTER_ENABLED: ${{ secrets.AI_FILTER_ENABLED }}
+          # 远程存储（四项齐全才会启用 S3，否则用上面恢复的本地库）
+          S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          S3_REGION: ${{ secrets.S3_REGION }}
+        run: |
+          uv run python -m trendradar
+          python3 scripts/check_state.py after-crawl
+
+      - name: Publish reports to docs/reports/
+        # 本步骤刻意**不注入任何推送渠道的 secrets**：这里的 daily 补渲染必须零副作用。
+        env:
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_MODEL: ${{ secrets.AI_MODEL }}
+          AI_API_BASE: ${{ secrets.AI_API_BASE }}
+          AI_ANALYSIS_MODEL: ${{ secrets.AI_ANALYSIS_MODEL }}
+          AI_ANALYSIS_ENABLED: ${{ secrets.AI_ANALYSIS_ENABLED }}
+          AI_TRANSLATION_ENABLED: ${{ secrets.AI_TRANSLATION_ENABLED }}
+          AI_DAILY_ENABLED: ${{ secrets.AI_DAILY_ENABLED }}
+          S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          S3_REGION: ${{ secrets.S3_REGION }}
+        run: |
+          set -euo pipefail
+          if [ ! -d output/html ]; then
+            echo "no output/html — nothing to publish"
+            exit 0
+          fi
+          mkdir -p docs/reports
+          cp -r output/html/. docs/reports/
+
+          # ── 当日汇总保鲜（只渲染，零副作用）───────────────────────────
+          # 判定标准：latest/daily.html 必须是站点时区「今天」生成的（check_daily_freshness.py）。
+          # 晚间窗口内主运行本身会生成真正的当日汇总；其余时间这里用已存的数据补渲染一份
+          # 「截至目前的当日汇总」。
+          # RENDER_ONLY=true：跳过抓取、跳过 AI、跳过一切推送，只从已存数据渲染 HTML。
+          # 额外防线：本步骤没有任何推送渠道的 secrets，NOTIFICATION_ENABLED=false 也一并设置；
+          # 只拷回 latest/daily.html，不把补渲染产物写进日期目录（避免被当成时段快照）。
+          # 注意：必须写在 if 条件里——脚本返回 1 表示「需要补」，直接调用会被 set -e 终止。
+          if ! python3 scripts/check_daily_freshness.py; then
+            echo "补渲染当日汇总（RENDER_ONLY=true SCHEDULE_ENABLED=false REPORT_MODE=daily）"
+            rm -f output/html/latest/daily.html
+            RENDER_ONLY=true SCHEDULE_ENABLED=false REPORT_MODE=daily NOTIFICATION_ENABLED=false \
+              uv run python -m trendradar
+            if [ -f output/html/latest/daily.html ]; then
+              mkdir -p docs/reports/latest
+              cp output/html/latest/daily.html docs/reports/latest/daily.html
+            else
+              echo "::warning::补渲染没有产出 output/html/latest/daily.html，保留现有的当日汇总"
+            fi
+          fi
+
+          # gen_daily_index 必须先于 gen_archive：归档页要检查 older.html 是否存在
+          # 才渲染「更早归档」入口。
+          python3 scripts/gen_daily_index.py
+          python3 scripts/gen_archive.py
+          KEEP_FULL_DAYS=90 python3 scripts/retention.py
+          # reports/index.html 在 gen_archive 之前复制，让它按自身层级修正导航前缀
+          if [ -f docs/reports/latest/incremental.html ]; then
+            cp docs/reports/latest/incremental.html docs/reports/index.html
+          elif [ -f docs/reports/latest/current.html ]; then
+            cp docs/reports/latest/current.html docs/reports/index.html
+          fi
+          python3 scripts/gen_daily_index.py
+          python3 scripts/gen_archive.py
+          python3 scripts/gen_feed.py
+          python3 scripts/build_trends.py
+
+          # Service Worker 缓存名带上构建版本（master 提交），静态壳变了老用户也能更新
+          sed -i "s/__SW_BUILD__/${GITHUB_SHA::12}/" docs/sw.js
+          echo "报告已就绪于 docs/reports/，等待 Sync 步骤提交到 reports 分支"
+
+      # 无论后续是否失败都保存状态：抓取已经写进库的记录和 once 执行记录
+      # 必须留给下一轮（否则下一轮会在同一窗口重复推送）。
+      - name: Save cross-run state (SQLite)
+        if: always() && (steps.crawl.outcome == 'success' || steps.crawl.outcome == 'failure') && hashFiles('output/news/*.db', 'output/rss/*.db', 'output/ai_cache.db') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            output/news
+            output/rss
+            output/ai_cache.db
+          key: hnr-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # ── 提交到 reports 分支（Pages 发布源）─────────────────────────────
+      # 孤儿提交 + git push --force-with-lease=reports:<REPORTS_BASE_OID>：
+      # 只有远端仍是本次克隆时的提交才会更新；被并发运行抢先时脚本会合并对方的快照后重试，
+      # 不会再删掉别的运行刚发布的内容（审计 3.1）。
+      # 这里是网站更新的关键路径，不设 continue-on-error。
+      - name: Sync docs/ to reports branch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/sync_reports_branch.py --from-dir=docs \
+            --repo-dir=/tmp/pages-content --expect-oid="$REPORTS_BASE_OID"
+
+      # --------------------------------------------------------------------------------
+      # ☁️ CLOUDFLARE PAGES DEPLOY / 部署到 Cloudflare Pages（可选）
+      # --------------------------------------------------------------------------------
+      # 部署与 GitHub Pages 相同的完整站点（docs/：静态壳 + 全部报告），
+      # 旧实现只部署爬虫生成的单页 index.html，不是站点（审计 4.9）。
+      # 仅当下面三个 Secrets 均已配置时才会执行：
+      #   - CLOUDFLARE_API_TOKEN     权限：Account → Cloudflare Pages → Edit
+      #   - CLOUDFLARE_ACCOUNT_ID    Cloudflare 账户 ID
+      #   - CLOUDFLARE_PROJECT_NAME  Cloudflare Pages 项目名（需提前在 Dashboard 创建）
+      # --------------------------------------------------------------------------------
+      - name: Check Cloudflare config
+        id: cf_check
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_PROJECT_NAME: ${{ secrets.CLOUDFLARE_PROJECT_NAME }}
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] && [ -n "$CLOUDFLARE_PROJECT_NAME" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "✅ 检测到 Cloudflare 配置，准备部署到 Cloudflare Pages"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "ℹ️ 未配置 Cloudflare Secrets，跳过 Cloudflare Pages 部署"
+          fi
+
+      - name: Deploy to Cloudflare Pages
+        if: steps.cf_check.outputs.enabled == 'true'
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy docs --project-name=${{ secrets.CLOUDFLARE_PROJECT_NAME }}
+
+      # 失败或被取消（含超时）都告警。NTFY_TOPIC 未配置时明确跳过，
+      # 绝不 POST 到服务器根路径；发送失败要在日志里留下错误，而不是 `|| true` 吞掉。
+      - name: Notify on failure
+        if: failure() || cancelled()
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_SERVER_URL: ${{ secrets.NTFY_SERVER_URL }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -uo pipefail
+          if [ -z "${NTFY_TOPIC:-}" ]; then
+            echo "::warning::NTFY_TOPIC 未配置，跳过故障告警"
+            exit 0
+          fi
+          server="${NTFY_SERVER_URL:-https://ntfy.sh}"
+          server="${server%/}"
+          args=(-sS --fail-with-body --max-time 20 -X POST "${server}/${NTFY_TOPIC}"
+                -H "Title: Hot News Radar alert"
+                -H "Tags: rotating_light"
+                -H "Priority: high")
+          if [ -n "${NTFY_TOKEN:-}" ]; then
+            args+=(-H "Authorization: Bearer ${NTFY_TOKEN}")
+          fi
+          msg="Get Hot News 运行${JOB_STATUS}于 $(TZ=Asia/Shanghai date '+%m-%d %H:%M')（北京时间）。日志: ${RUN_URL}"
+          if ! out="$(curl "${args[@]}" -d "$msg" 2>&1)"; then
+            echo "::error::ntfy 告警发送失败（${server}）：${out}"
+            exit 1
+          fi
+          echo "已发送故障告警到 ${server}/<topic>"

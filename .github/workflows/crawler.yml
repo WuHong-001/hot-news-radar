@@ -1,0 +1,76 @@
+name: 热点雷达早晚报
+on:
+  schedule:
+    - cron: '30 0 * * *'
+    - cron: '0 13 * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: radar-production
+  cancel-in-progress: false
+jobs:
+  edition:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: 恢复历史或初始化独立分支
+        run: |
+          set -euo pipefail
+          git init -q -b reports history
+          git -C history remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          branch=$(git -C history ls-remote --heads origin refs/heads/reports)
+          if [ -n "$branch" ]; then
+            git -C history fetch --depth=1 origin refs/heads/reports
+            git -C history reset --keep FETCH_HEAD
+          fi
+      - name: 安装并验证依赖
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r brief/requirements.txt
+          python -m pip check
+      - name: 采集新闻
+        run: python -m brief.collect
+      - name: 本地开源模型翻译、语义去重与新闻解读
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+        run: bash brief/infer.sh
+      - name: 生成并校验页面
+        run: |
+          python -m brief.render
+          python -m brief.verify
+      - name: 保存分类简报和原始快照
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd history
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add editions
+          if ! git diff --cached --quiet; then
+            git commit -m "Edition $GITHUB_RUN_ID"
+            git -c credential.helper='!gh auth git-credential' push origin HEAD:reports
+          fi
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
+        with:
+          path: output/site
+  pages:
+    needs: edition
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
+
