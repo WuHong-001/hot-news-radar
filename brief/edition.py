@@ -1,5 +1,5 @@
 import json
-import os
+from datetime import timedelta
 import re
 import time
 from pathlib import Path
@@ -52,14 +52,16 @@ def score(a,b):
 
 def pick(rows,prior,model):
     # Rotate sources, favor fresh headlines and avoid repeats from the preceding issue.
-    ordered=sorted(rows,key=lambda r:r['time'],reverse=True)
+    eligible=[r for r in rows if len(headline(r))>=8 and not re.search(
+        r'\barchive\b|from the archives|\bNBA\b|回顾历史|历史上的今天|盘点旧闻|足球|\bsoccer\b|\bfootball\b|^I retired|\bEverton\b|\bpython pet\b',headline(r),re.I)]
+    ordered=sorted(eligible,key=lambda r:r['time'],reverse=True)
     ordered.sort(key=lambda r:(r['url'] in prior,not chinese(r['title'])))
     selected=[]
-    for i in range(5):
+    for i in range(4):
         if not ordered:
             break
         used=Counter(r['source'] for r in selected)
-        ordered.sort(key=lambda r:(r['url'] in prior,used[r['source']],chinese(r['title'])==(i in (1,4))))
+        ordered.sort(key=lambda r:(r['url'] in prior,chinese(r['title'])==(i==1),not r['time'],used[r['source']],r['source']=='Hacker News'))
         while ordered:
             candidate=ordered.pop(0)
             t=headline(candidate)
@@ -75,17 +77,27 @@ def pick(rows,prior,model):
             break
     return selected
 
-def run(data,folder,model):
+def window(data,morning):
     now=datetime.fromisoformat(data['at']).astimezone(CN)
-    slot=os.getenv('SCHEDULE','')
-    morning=(slot=='30 0 * * *' if slot else now.hour<15)
-    key=now.strftime('%Y-%m-%d')+('-am' if morning else '-pm')
+    day=now if morning else now-timedelta(days=1)
+    date=day.strftime('%Y-%m-%d')
+    start=date+(' 00:00' if morning else ' 18:00')
+    end=min(now.strftime('%Y-%m-%d %H:%M'),date+' 23:59')
+    rows=[r for r in data['rows'] if (morning and not r['time']) or start<=r['time']<=end]
+    return date+('-am' if morning else '-pm'),start,end,rows
+
+def run(data,folder,model,morning):
+    now=datetime.fromisoformat(data['at']).astimezone(CN)
+    key,start,end,items=window(data,morning)
+    begin=model.calls
+    if not items:
+        raise RuntimeError('缺少该时段有效新闻，保留旧报告')
     files=sorted(p for p in folder.glob('????-??-??-??.json') if p.stem<key)
     prior=set()
     if files:
         prev=json.loads(files[-1].read_text('utf-8'))
         prior={r['url'] for g in prev['groups'] for r in g['items']}
-    rows=unique(data['rows'])
+    rows=unique(items)
     groups=[]
     translations=attempts=0
     for cat in CATS:
@@ -96,26 +108,26 @@ def run(data,folder,model):
             if not chinese(title) and re.search('[A-Za-z]',title):
                 attempts+=1
                 ans=model.ask('你是专业新闻翻译。将下面的英文新闻标题忠实翻译成简体中文，保留数值和专有名词，只输出译文。',title,100)
-                if chinese(ans) and AITranslator._plausible(title,ans):
+                if chinese(ans) and AITranslator._plausible(title,ans) and not re.search(r'\barchive\b',title,re.I):
                     r['zh']=ans.strip('“”"')
                     translations+=1
         impact=''
         if selected:
             lead=selected[0]
             text=lead.get('zh') or headline(lead)
-            ans=model.ask('你是一名严谨的中文新闻编辑。根据标题推断一个可能受影响的群体或行业及具体原因。只写一句简洁中文，用“可能”表达不确定性。不复述标题，不新增数字，不预测股价，不给投资建议。',text,96)
-            if chinese(ans) and not re.search(r'建议买|建议卖|应当买|建议投资|保证收益|必然|一定会',ans) and len(ans)<=115:
+            ans=model.ask('以中文财经编辑的身份解释这条新闻对一个具体行业或人群的实际影响，明确说明原因。例如“海运价格上升可能推高跨境卖家的补货成本，低毛利商品受到的影响更大。”只写一句30至60字的简体中文。不复述标题，不添加新事实、时间或数字，不给投资建议。',text,96)
+            if chinese(ans) and len(ans)>18 and not re.search(r'建议买|建议卖|应当买|建议投资|保证收益|必然|一定会',ans) and len(ans)<=115:
                 impact=ans
         groups.append(dict(cat=cat,items=selected,impact=impact,total=len(candidates)))
         print(cat,len(selected),'impact',bool(impact),'translations',translations,flush=True)
-    stats=dict(input=len(data['rows']),unique=len(rows),translated=translations,foreign=attempts,
-               analyzed=sum(bool(g['impact']) for g in groups),calls=model.calls,
+    stats=dict(input=len(items),unique=len(rows),translated=translations,foreign=attempts,
+               analyzed=sum(bool(g['impact']) for g in groups),calls=model.calls-begin,
                merged=sum(len(r.get('related',[])) for g in groups for r in g['items']))
     report=dict(key=key,at=now.strftime('%Y-%m-%d %H:%M'),edition='早报' if morning else '晚报',
-                groups=groups,stats=stats,health=data['health'])
+                groups=groups,stats=stats,health=data['health'],period=start+' – '+end[-5:])
     folder.mkdir(parents=True,exist_ok=True)
     (folder/(key+'.json')).write_text(json.dumps(report,ensure_ascii=False),'utf-8')
-    Path('output/current.json').write_text(json.dumps(report,ensure_ascii=False),'utf-8')
+    Path('output/'+('current' if morning else 'evening')+'.json').write_text(json.dumps(report,ensure_ascii=False),'utf-8')
     # Keep the source-level snapshot separate from the concise public briefing.
     import gzip
     with gzip.open(folder/(key+'.json.gz'),'wt',encoding='utf-8') as f:
@@ -124,4 +136,7 @@ def run(data,folder,model):
     return report
 
 if __name__=='__main__':
-    run(json.loads(Path('output/raw.json').read_text('utf-8')),Path('history/editions'),Model())
+    data=json.loads(Path('output/raw.json').read_text('utf-8'))
+    model=Model()
+    for morning in (False,True):
+        run(data,Path('history/editions'),model,morning)

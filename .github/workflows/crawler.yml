@@ -1,8 +1,7 @@
 name: 热点雷达早晚报
 on:
   schedule:
-    - cron: '30 0 * * *'
-    - cron: '0 13 * * *'
+    - cron: '30 1 * * *'
   workflow_dispatch:
 permissions: {}
 concurrency:
@@ -30,7 +29,7 @@ jobs:
           branch=$(git -C history ls-remote --heads origin refs/heads/reports)
           if [ -n "$branch" ]; then
             git -C history fetch --depth=1 origin refs/heads/reports
-            git -C history reset --keep FETCH_HEAD
+            git -C history switch -C reports FETCH_HEAD
           fi
       - name: 安装并验证依赖
         run: |
@@ -38,9 +37,12 @@ jobs:
           python -m pip check
       - name: 采集新闻
         run: python -m brief.collect
-      - name: 本地开源模型翻译、语义去重与新闻解读
-        env:
-          SCHEDULE: ${{ github.event.schedule }}
+      - name: 复用已校验的模型权重
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: output/weights
+          key: qwen-7b-bb5d59e06d-v1
+      - name: 开源模型翻译、语义去重与新闻解读
         run: bash brief/infer.sh
       - name: 生成并校验页面
         run: |

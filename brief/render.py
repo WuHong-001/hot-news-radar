@@ -12,7 +12,7 @@ def layout(title,body):
 <title>{e(title)} · 热点雷达</title><style>{css}</style>
 <body id="top"><header><a href="index.html" class="logo"><i></i> 热点雷达</a>
 <div><a href="index.html">最新一期</a><a href="archive.html">历史简报</a></div></header>
-<main>{body}</main><footer>北京时间 08:30 / 21:00 更新 · AI 译文及分析仅供参考，请核对原文。<a href="#top">回到顶部 ↑</a></footer></body></html>"""
+<main>{body}</main><footer>每天北京时间 09:30 开始生成双报 · AI 译文及分析仅供参考，请核对原文。<a href="#top">回到顶部 ↑</a></footer></body></html>"""
 
 def link(title,url):
     return f'<a href="{e(url)}" target="_blank" rel="noopener noreferrer">{e(title)} ↗</a>' if safe(url) else e(title)
@@ -39,12 +39,14 @@ def page(d):
     h=d['health']
     online=sum(bool(x[0]) for x in h.values())
     status=''.join(f'<li>{e(n)}　{v[0] or e(v[1])}</li>' for n,v in h.items())
-    label='热点'+d['edition']
-    alert='' if info['analyzed']==len(groups) and info['translated']==info['foreign'] else '<p>部分解读或翻译暂不可用，已保留原文。</p>'
-    body=f"""<div class="date">{d['at']} · 北京时间采集</div><h1>{label}</h1>
+    label='今日早报' if d['edition']=='早报' else '昨晚回顾'
+    day=d['key'][:10]
+    label=day[5:].replace('-','月')+'日 · '+('早报' if d['edition']=='早报' else '晚报回顾')
+    alert='' if info['analyzed']==sum(bool(g['items']) for g in groups) and info['translated']==info['foreign'] else '<p>部分解读或翻译暂不可用，已保留原文。</p>'
+    body=f"""<div class="date">{d.get('period',day)}　·　北京时间</div><h1>{label}</h1>
     <p>{online} / {len(h)} 个来源有更新　·　采集 {info['input']:,} 条　·　去重后 {info['unique']:,} 条　·　精选 {sum(len(g['items']) for g in groups)} 条</p>{alert}
-    <nav>{nav}</nav><div class="grid">{''.join(card(g,i) for i,g in enumerate(groups))}</div>
-    <details><summary>查看来源与采集状态</summary><ul>{status}</ul></details>"""
+    <div class="pair">{d.get('siblings','')}</div><nav>{nav}</nav><div class="grid">{''.join(card(g,i) for i,g in enumerate(groups))}</div>
+    <details><summary>查看本轮来源与分时筛选前的采集量</summary><ul>{status}</ul></details>"""
     return layout(label,body)
 
 def render(folder,site):
@@ -54,11 +56,17 @@ def render(folder,site):
         if not re.fullmatch(r'\d{4}-\d\d-\d\d-(am|pm)',file.stem):
             continue
         d=json.loads(file.read_text('utf-8'))
+        from datetime import date,timedelta
+        am=file.stem.endswith('-am')
+        dt=date.fromisoformat(file.stem[:10])
+        other=(dt+timedelta(days=-1 if am else 1)).isoformat()+('-pm' if am else '-am')
+        if (folder/(other+'.json')).is_file():
+            d['siblings']=f'<a href="{other}.html">{"前一晚回顾" if am else "次日早报"}　{other[:10]} →</a>'
         html=page(d)
         if not links:
             (site/'index.html').write_text(html,'utf-8')
         (site/(file.stem+'.html')).write_text(html,'utf-8')
-        links.append(f'<a class="past" href="{file.stem}.html">{d["at"]}　{d["edition"]}<span>查看 →</span></a>')
+        links.append(f'<a class="past" href="{file.stem}.html">{file.stem[:10]}　{d["edition"]} · {d["at"]} 采集<span>查看 →</span></a>')
     if not links:
         raise RuntimeError('缺少简报')
     (site/'archive.html').write_text(layout('历史简报','<div class="date">按采集时间倒序</div><h1>历史简报</h1>'+''.join(links)),'utf-8')
