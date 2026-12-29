@@ -25,4 +25,7 @@ start_model() {
 }
 trap 'if [[ -n "${server:-}" ]]; then kill "$server" || true; fi' EXIT
 if ! start_model; then echo '::warning::AI 启动失败，保留来源链接并标明降级'; fi
-python -m brief.edition
+if [[ "${REPUBLISH:-false}" != true ]]; then
+  python -m brief.edition
+fi
+python -m brief.digest

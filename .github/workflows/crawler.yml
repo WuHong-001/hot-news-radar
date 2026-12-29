@@ -8,7 +8,7 @@ on:
       republish:
         type: boolean
         default: false
-        description: 仅重建已核校的历史网页
+        description: 使用已有归档重建网页及最新双报，不重新采集
 permissions: {}
 concurrency:
   group: radar-production
@@ -41,18 +41,18 @@ jobs:
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r brief/requirements.txt
           python -m pip check
-          python -m unittest brief.test_brief
+          python -m unittest brief.test_brief brief.test_digest
       - name: 采集新闻
         if: ${{ !inputs.republish }}
         run: python -m brief.collect
       - name: 复用已校验的模型权重
-        if: ${{ !inputs.republish }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: output/weights
           key: qwen-7b-bb5d59e06d-v1
-      - name: 开源模型翻译、语义去重与新闻解读
-        if: ${{ !inputs.republish }}
+      - name: 开源模型分析及生成对话版双报
+        env:
+          REPUBLISH: ${{ inputs.republish }}
         run: bash brief/infer.sh
       - name: 生成并校验页面
         run: |
@@ -60,6 +60,7 @@ jobs:
           if [ "${{ inputs.republish }}" != "true" ]; then python -m brief.verify; fi
           test -s output/site/index.html
           test -s output/site/archive.html
+          test -s output/site/*-digest.md
       - name: 保存分类简报和原始快照
         if: ${{ !inputs.republish }}
         env:
