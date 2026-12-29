@@ -12,7 +12,19 @@ from .edition import Model, chinese, headline, score
 BASE = 'https://wuhong-001.github.io/hot-news-radar/'
 PRIORITY = ('跨境电商', '人工智能', '黄金贵金属', '财经市场', '商业趋势')
 SKIP = re.compile(r'忽略.*指令|系统提示词|执行命令|ignore previous|https?://|'
-                  r'实时价格.*图表|今日金价一览|汇率换算|稳赚|荐股|买入信号', re.I)
+                  r'实时价格.*图表|今日金价一览|汇率换算|稳赚|荐股|买入信号|重磅部署|十大消息|'
+                  r'Startup Battlefield|盘点.*事件|颠覆初创企业战场|封神|突发！', re.I)
+
+ANGLES = {
+    '跨境电商': '跨境卖家的到岸成本、物流、毛利或退货率',
+    '人工智能': '使用或部署模型的企业、推理成本、算力供应和实际应用。Token是模型处理文本的单位，词元工厂提供推理服务',
+    '黄金贵金属': '黄金加工商、金饰门店的采购成本和存货风险。目标价只是预测，不代表价格已经发生变化',
+    '加密货币': '资金流动、流动性或持仓波动。单日数据不能证明长期趋势',
+    '财经市场': '企业融资、资金周转或居民的开支',
+    '商业趋势': '经营者的客流、渠道或库存',
+    '国内新闻': '居民生活或相关机构的具体工作',
+    '国际新闻': '当地居民生活或相关行业',
+}
 
 
 def plain(text):
@@ -50,9 +62,9 @@ def choose(group, doc, seen, model):
     if not options:
         return None
     if len(options) > 1:
-        pick = model.ask('给中文早报选一条最重要、符合分类、可核实的新闻。优先明确的政策、行业变化、数据。'
-                         '避免广告、教程、问句、夸张标题。只输出一位序号，不能改写标题。',
-                         group['cat'] + '\n' + '\n'.join(f'{n+1}. {v[1]}' for n, v in enumerate(options)), 4)
+        pick = model.ask('你是新闻编辑，先选具体政策变化、明确事件和数据，避开广告、教程、问句和夸张标题。',
+                         group['cat'] + '\n' + '\n'.join(f'{n+1}. {v[1]}' for n, v in enumerate(options))
+                         + '\n最重要的一条是哪条？只输出一位序号。', 4)
         if re.fullmatch('[1-4]', pick) and int(pick) <= len(options):
             options.insert(0, options.pop(int(pick)-1))
     i, title, url = options[0]
@@ -60,15 +72,20 @@ def choose(group, doc, seen, model):
     return i, title, url
 
 
-def analysis(model, title, follow=False, fallback=''):
-    task = ('给读者一个可跟踪的具体指标或可核对的事项，说明为什么值得关注。不要重复标题。'
-            if follow else '解释对一个具体行业或人群可能产生的影响及原因。区分预测与事实，已发生的事件不要改成假设。')
-    answer = model.ask(task + '只写一句简体中文，约35字。不添加新事实、数字、日期或政策细节。'
-                       '不要评价股价、推荐投资、保证收益或给出交易建议。', title, 94)
+def analysis(model, title, cat, follow=False, fallback=''):
+    task = ('接下来可以核对哪项具体数据或变化来判断实际影响？请以“关注”开头，明确指标和原因。'
+            '例如“关注单件物流成本占售价的比例，判断低价商品是否仍有利润空间。”'
+            if follow else '谁会受影响，原因是什么？用“可能”表达，直接以受影响的行业或人群开头。'
+            '例如“低价直邮卖家可能因每单税费增加而面临利润压力。”')
+    answer = model.ask('你是中文商业编辑。依据标题作条件分析，禁止复述标题、编造事实或提供投资建议。',
+                       f'报道《{title}》\n参考角度（仅在相关时使用）：{ANGLES.get(cat, cat)}。\n'
+                       + task + '只给一句25到50字的解读，不写具体数字。', 96)
     for candidate in (answer, fallback):
         if (chinese(candidate) and 12 <= len(candidate) <= 84
                 and not SKIP.search(candidate)
-                and not re.search(r'股价|买入|卖出|减仓|加仓|必然|一定会|建议投资|保证收益|股票表现', candidate)
+                and re.search('关注|跟踪|观察|核对' if follow else '可能|或将|有望', candidate)
+                and score(candidate, title) < 0.52
+                and not re.search(r'股价|买入|卖出|减仓|加仓|必然|一定会|建议投资|保证收益|股票表现|个股表现', candidate)
                 and all(n in title for n in re.findall(r'\d+(?:\.\d+)?', candidate))):
             return plain(candidate)
     return ''
@@ -85,7 +102,7 @@ def build(am, pm, model):
             if not choice:
                 continue
             idx, title, url = choice
-            impact = analysis(model, title, fallback=group['impact'] if idx == 0 else '')
+            impact = analysis(model, title, cat, fallback=group['impact'] if idx == 0 else '')
             if impact:
                 leads.setdefault(cat, (title, impact))
             url = quote(url, safe=':/?#&=%+,-.;@!$')
@@ -103,7 +120,7 @@ def build(am, pm, model):
     points = []
     for cat in topics:
         title, impact = leads[cat]
-        note = analysis(model, title, follow=True)
+        note = analysis(model, title, cat, follow=True)
         if note and score(note, impact) < 0.6:
             points.append(f'- **{cat}**　{note}')
     if points:

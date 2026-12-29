@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
-from .digest import build, pair
+from .digest import analysis, build, pair
 
 
 def doc(am):
@@ -17,6 +17,14 @@ def doc(am):
 
 
 class DigestTest(unittest.TestCase):
+    def test_impact(self):
+        model = Mock()
+        title = '出口企业物流成本可能上涨'
+        model.ask.return_value = title + '，值得关注。'
+        self.assertFalse(analysis(model, title, '跨境电商'))
+        model.ask.return_value = '低价直邮卖家可能面临更大的利润压力。'
+        self.assertEqual(analysis(model, title, '跨境电商'), model.ask.return_value)
+
     def test_pair(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
