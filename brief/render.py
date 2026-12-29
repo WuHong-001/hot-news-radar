@@ -12,7 +12,7 @@ def layout(title,body):
 <title>{e(title)} · 热点雷达</title><style>{css}</style>
 <body id="top"><header><a href="index.html" class="logo"><i></i> 热点雷达</a>
 <div><a href="index.html">最新一期</a><a href="archive.html">历史简报</a></div></header>
-<main>{body}</main><footer>每天北京时间 09:30 开始生成双报 · AI 译文及分析仅供参考，请核对原文。<a href="#top">回到顶部 ↑</a></footer></body></html>"""
+<main>{body}</main><footer>计划每天北京时间 08:00 生成双报，实际发布时间可能延后 · AI 译文及分析仅供参考，请核对原文。<a href="#top">回到顶部 ↑</a></footer></body></html>"""
 
 def link(title,url):
     return f'<a href="{e(url)}" target="_blank" rel="noopener noreferrer">{e(title)} ↗</a>' if safe(url) else e(title)

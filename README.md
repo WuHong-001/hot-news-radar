@@ -2,7 +2,7 @@
 
 [最新早报](https://wuhong-001.github.io/hot-news-radar/) · [历史双报](https://wuhong-001.github.io/hot-news-radar/archive.html) · [运行记录](https://github.com/WuHong-001/hot-news-radar/actions/workflows/crawler.yml)
 
-GitHub Actions 每天北京时间 **09:30** 开始一次采集，生成两份中文简报。任务可能排队，网页在生成完成后更新。云端运行不需要个人电脑在线。
+GitHub Actions 计划每天北京时间 **08:00** 启动一次采集，生成两份中文简报。任务可能排队，网页在生成完成后更新。云端运行不需要个人电脑在线。
 
 | 版次 | 取材时段（北京时间） | 归档文件 |
 |---|---|---|

@@ -1,7 +1,8 @@
 name: 热点雷达早晚报
 on:
   schedule:
-    - cron: '30 1 * * *'
+    # 00:00 UTC = 08:00 Asia/Shanghai
+    - cron: '0 0 * * *'
   workflow_dispatch:
     inputs:
       republish:
